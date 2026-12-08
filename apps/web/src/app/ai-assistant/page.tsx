@@ -1,313 +1,234 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState, type FormEvent } from "react";
+import Link from "next/link";
+import { ArrowUp, Bot, CircleCheck, MessageSquare, PencilLine, Plus, Sparkles } from "lucide-react";
+import { AppShell } from "@/components/layout/AppShell";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Bubble, BubbleContent } from "@/components/ui/bubble";
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group";
+import { Message, MessageAvatar, MessageContent, MessageGroup } from "@/components/ui/message";
+import { MessageScroller, MessageScrollerButton, MessageScrollerContent, MessageScrollerItem, MessageScrollerProvider, MessageScrollerViewport } from "@/components/ui/message-scroller";
+import { proposeBudgetChange, type BudgetChange } from "@/lib/budget-command";
+import { createLocalCollection } from "@/lib/local-collection";
+import { updateBudgets, useBudgets, useGoals } from "@/lib/plans";
+import { categories, transactionTotals, useTransactions } from "@/lib/transactions";
+import { formatCurrency, localDate } from "@/lib/utils";
 
 const suggestions = [
-  "Analyze my savings rate",
-  "Should I increase my budget?",
-  "Check my goal progress",
-  "Review my top expenses",
+  "Check my budgets", "Review my top expenses",
+  "Check my goal progress", "Update Food budget to ₹2,000",
 ];
+
+type ActionResult = { text: string; month?: string };
+type Turn = { id: string; prompt: string; reply: string; change?: BudgetChange; result?: ActionResult };
+type Conversation = { id: string; title: string; turns: Turn[] };
+const { useRecords: useConversations, update: updateConversations } =
+  createLocalCollection<Conversation>("artha.conversations.v1");
 
 export default function AIAssistantPage() {
   const [message, setMessage] = useState("");
+  const [selection, setSelection] = useState<string | null>();
+  const [error, setError] = useState("");
+  const composer = useRef<HTMLTextAreaElement>(null);
+  const conversations = useConversations();
+  const active = selection === undefined ? conversations[0] : conversations.find((chat) => chat.id === selection);
+  const transactions = useTransactions();
+  const budgets = useBudgets();
+  const goals = useGoals();
+  function answer(prompt: string) {
+    const query = prompt.toLowerCase();
+    const month = localDate().slice(0, 7);
+    const current = transactions.filter((item) => item.date.startsWith(month));
+    const { income, expenses, balance } = transactionTotals(current);
+
+    if (/goal|target/.test(query)) {
+      if (!goals.length) return "Create a savings goal and record contributions to see its progress here.";
+      return goals.map((goal) =>
+        `${goal.name}: ${formatCurrency(goal.saved)} saved of ${formatCurrency(goal.target)} (${Math.round(goal.saved / goal.target * 100)}%).`
+      ).join("\n");
+    }
+
+    if (/budget|limit/.test(query)) {
+      const monthlyBudgets = budgets.filter((budget) => budget.month === month);
+      if (!monthlyBudgets.length) return "You have no budgets for this month. Add a category limit on the Budgets page to track it here.";
+      return monthlyBudgets.map((budget) => {
+        const spent = transactionTotals(current.filter((item) => item.category === budget.category)).expenses;
+        return `${budget.category}: ${formatCurrency(spent)} spent of your ${formatCurrency(budget.limit)} limit.`;
+      }).join("\n");
+    }
+
+    if (/savings|income|balance/.test(query)) {
+      if (!income) return "Record income for this month to calculate your savings rate.";
+      const rate = new Intl.NumberFormat("en-IN", { style: "percent", maximumFractionDigits: 1 }).format(balance / income);
+      return `Your recorded savings rate this month is ${rate}. Income is ${formatCurrency(income)}, expenses are ${formatCurrency(expenses)}, and the difference is ${formatCurrency(balance)}.`;
+    }
+
+    const category = categories.find((name) => new RegExp(`\\b${name}\\b`, "i").test(query));
+    if (category) {
+      const spent = transactionTotals(current.filter((item) => item.category === category)).expenses;
+      return `You recorded ${formatCurrency(spent)} in ${category.toLowerCase()} expenses this month.`;
+    }
+
+    if (/expense|spend|spent/.test(query)) {
+      if (!expenses) return "You have no recorded expenses for this month.";
+      const top = current.filter((item) => item.type === "expense").sort((a, b) => b.amount - a.amount).slice(0, 3);
+      return [`You recorded ${formatCurrency(expenses)} in expenses this month. Your largest entries were:`, ...top.map((item) =>
+        `${item.description}: ${formatCurrency(item.amount)}`)].join("\n");
+    }
+    return "I can summarize your recorded savings rate, monthly spending, budget usage, and goal progress. Try a suggested question.";
+  }
+
+
+  function selectChat(id: string | null) {
+    setSelection(id);
+    setMessage("");
+    setError("");
+    composer.current?.focus();
+  }
+
+  function send(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const prompt = message.trim();
+    if (!prompt) return;
+    const proposal = proposeBudgetChange(prompt, budgets, localDate().slice(0, 7));
+    const turn: Turn = { id: crypto.randomUUID(), prompt, reply: proposal?.reply ?? answer(prompt), change: proposal?.change };
+    const id = active?.id ?? crypto.randomUUID();
+    try {
+      updateConversations((current) => {
+        const existing = current.find((chat) => chat.id === id);
+        const chat = existing ? { ...existing, turns: [...existing.turns, turn] } :
+          { id, title: prompt.replace(/\s+/g, " ").slice(0, 80), turns: [turn] };
+        return [chat, ...current.filter((item) => item.id !== id)];
+      });
+      setSelection(id);
+      setMessage("");
+      setError("");
+    } catch {
+      setError("This message could not be saved in your browser. Try again.");
+    }
+  }
+
+  function resolveChange(turn: Turn, apply: boolean) {
+    if (!turn.change || turn.result || !active) return;
+    const { budget, limit } = turn.change;
+    let result: ActionResult = { text: "Budget change cancelled." };
+    if (apply) {
+      let saved = false;
+      try {
+        updateBudgets((current) => current.map((item) => {
+          if (item.month !== budget.month || item.category !== budget.category || item.limit !== budget.limit) return item;
+          saved = true;
+          return { ...item, limit };
+        }));
+        result = saved
+          ? { text: `${budget.category} budget updated to ${formatCurrency(limit)} for ${budget.month}.`, month: budget.month }
+          : { text: "That budget changed since the preview. Ask again for an updated preview." };
+      } catch {
+        setError("The budget could not be saved. Try again.");
+        return;
+      }
+    }
+    try {
+      updateConversations((current) => current.map((chat) => chat.id === active.id
+        ? { ...chat, turns: chat.turns.map((item) => item.id === turn.id && !item.result ? { ...item, result } : item) }
+        : chat));
+      setError("");
+    } catch {
+      setError(`${result.text} The conversation history could not be updated.`);
+    }
+  }
 
   return (
-    <div className="min-h-screen bg-[#f8faf9] text-[#07152f]">
-      {/* Header */}
-      <header className="fixed left-0 right-0 top-0 z-20 h-[88px] border-b border-[#e2e8e5] bg-white">
-        <div className="ml-[277px] flex h-full items-center justify-between px-8">
-          <div className="flex h-11 w-[355px] items-center rounded-xl border border-[#dce5e1] px-4 text-sm text-[#8a98a8]">
-            <span className="mr-3">⌕</span>
-            Search transactions...
+    <AppShell>
+      <div className="mx-auto max-w-7xl px-3 py-4 sm:px-6 sm:py-6">
+        <div className="flex flex-wrap items-center justify-between gap-3 pb-4">
+          <div className="flex items-center gap-3">
+            <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-accent text-primary"><Sparkles className="size-5" /></span>
+            <div><h1 className="text-xl font-semibold sm:text-2xl">Finance Assistant</h1><p className="text-xs text-muted-foreground sm:text-sm">Explore your finances and update budgets.</p></div>
           </div>
-
-          <div className="flex items-center gap-6">
-            <span className="text-xl text-[#637287]">♧</span>
-            <span className="text-xl text-[#637287]">□</span>
-
-            <div className="h-8 w-px bg-[#e2e8e5]" />
-
-            <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 items-center justify-center rounded-full bg-[#dff7e8] text-sm font-semibold text-[#008f43]">
-                SR
-              </div>
-
-              <div>
-                <p className="text-sm font-semibold">Suraj</p>
-                <p className="text-xs text-[#8290a2]">Personal</p>
-              </div>
-
-              <span className="text-xs text-[#718096]">⌄</span>
-            </div>
-          </div>
+          <Button variant="outline" size="sm" onClick={() => selectChat(null)}><Plus /> New conversation</Button>
         </div>
-      </header>
-
-      {/* Sidebar */}
-      <aside className="fixed bottom-0 left-0 top-0 w-[277px] border-r border-[#e2e8e5] bg-white">
-        <div className="border-b border-[#e2e8e5] px-7 py-7">
-          <h1 className="font-serif text-[25px] font-bold tracking-tight">
-            ARTHA
-          </h1>
-
-          <p className="mt-0.5 text-[11px] tracking-wide text-[#8190a4]">
-            FINANCIAL INTELLIGENCE
-          </p>
-        </div>
-
-        <nav className="px-4 pt-7">
-          <p className="px-3 text-xs font-semibold tracking-wide text-[#8a98a8]">
-            OVERVIEW
-          </p>
-
-          <div className="mt-5 space-y-2">
-            <a
-              href="/dashboard"
-              className="flex h-12 items-center gap-4 rounded-xl px-4 text-[#52657e]"
-            >
-              <span>▦</span>
-              Dashboard
-            </a>
-
-            <a
-              href="/transactions"
-              className="flex h-12 items-center gap-4 rounded-xl px-4 text-[#52657e]"
-            >
-              <span>▣</span>
-              Transactions
-            </a>
-
-            <a
-              href="/budgets"
-              className="flex h-12 items-center gap-4 rounded-xl px-4 text-[#52657e]"
-            >
-              <span>▱</span>
-              Budgets
-            </a>
-
-            <a
-              href="/savings-goals"
-              className="flex h-12 items-center gap-4 rounded-xl px-4 text-[#52657e]"
-            >
-              <span>◎</span>
-              Savings Goals
-            </a>
-
-            <a
-              href="/analytics"
-              className="flex h-12 items-center gap-4 rounded-xl px-4 text-[#52657e]"
-            >
-              <span>↗</span>
-              Analytics
-            </a>
-          </div>
-
-          <p className="mt-10 px-3 text-xs font-semibold tracking-wide text-[#8a98a8]">
-            INTELLIGENCE
-          </p>
-
-          <a
-            href="/ai-assistant"
-            className="mt-5 flex h-12 items-center justify-between rounded-xl bg-[#e9f9ef] px-4 font-medium text-[#008f43]"
-          >
-            <div className="flex items-center gap-4">
-              <span className="text-[#00a94f]">✣</span>
-              AI Assistant
-            </div>
-
-            <span className="h-2 w-2 rounded-full bg-[#00a94f]" />
-          </a>
-        </nav>
-
-        <a
-          href="/settings"
-          className="absolute bottom-6 left-4 right-4 flex h-12 items-center gap-4 px-4 text-[#52657e]"
-        >
-          <span>⚙</span>
-          Settings
-        </a>
-      </aside>
-
-      {/* Main */}
-      <main className="ml-[277px] flex min-h-screen flex-col pt-[88px]">
-        <div className="flex flex-1 flex-col px-11 py-10">
-          {/* Heading */}
-          <div>
-            <div className="mb-2 text-sm text-[#718198]">
-              Intelligence / AI Assistant
-            </div>
-
-            <h2 className="font-serif text-[43px] font-bold tracking-tight">
-              AI Assistant
-            </h2>
-
-            <p className="mt-2 text-[15px] text-[#718198]">
-              Your personal financial intelligence, powered by ARTHA.
-            </p>
-          </div>
-
-          {/* Chat Area */}
-          <div className="mt-8 flex flex-1 flex-col rounded-2xl border border-[#dfe7e4] bg-white">
-            {/* Assistant Header */}
-            <div className="flex items-center justify-between border-b border-[#e5ebe8] px-6 py-5">
-              <div className="flex items-center gap-3">
-                <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#00a94f] text-lg text-white">
-                  ✣
-                </div>
-
-                <div>
-                  <p className="font-semibold">Artha AI</p>
-                  <div className="mt-0.5 flex items-center gap-2">
-                    <span className="h-2 w-2 rounded-full bg-[#00a94f]" />
-                    <span className="text-xs text-[#8290a2]">
-                      Financial Assistant
-                    </span>
-                  </div>
-                </div>
-              </div>
-
-              <button className="rounded-lg border border-[#dce5e1] px-4 py-2 text-sm text-[#52657e]">
-                New conversation
-              </button>
-            </div>
-
-            {/* Conversation */}
-            <div className="flex flex-1 flex-col px-8 py-8">
-              {/* User message */}
-              <div className="ml-auto max-w-[620px] rounded-2xl rounded-tr-sm bg-[#f1f5f3] px-5 py-4 text-sm leading-6 text-[#52657e]">
-                How much did I spend on food this month compared to last?
-              </div>
-
-              <div className="mt-6 flex max-w-[780px] gap-4">
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#e3f8eb] text-sm text-[#00a94f]">
-                  ✣
-                </div>
-
-                <div className="rounded-2xl rounded-tl-sm border border-[#dfe7e4] bg-white px-6 py-5 shadow-sm">
-                  <p className="text-[15px] leading-7 text-[#52657e]">
-                    You&apos;ve spent{" "}
-                    <span className="font-semibold text-[#07152f]">
-                      ₹7,200
-                    </span>{" "}
-                    on food so far this month. That&apos;s{" "}
-                    <span className="font-semibold text-[#e25555]">
-                      32% higher
-                    </span>{" "}
-                    than last month&apos;s average of ₹5,400.
-                  </p>
-
-                  {/* Comparison */}
-                  <div className="mt-5 rounded-xl bg-[#f5f8f7] p-4">
-                    <div className="flex items-center justify-between text-xs text-[#718198]">
-                      <span>Food Expenditure</span>
-
-                      <span className="rounded-full bg-[#fff0ef] px-2 py-1 font-semibold text-[#e25555]">
-                        +32%
-                      </span>
-                    </div>
-
-                    <div className="mt-5 space-y-4">
-                      <CompareBar
-                        label="Last Month"
-                        value="₹5,400"
-                        width="75%"
-                        muted
-                      />
-
-                      <CompareBar
-                        label="This Month"
-                        value="₹7,200"
-                        width="100%"
-                      />
-                    </div>
-                  </div>
-
-                  <p className="mt-5 text-sm leading-6 text-[#718198]">
-                    Most of this increase comes from three larger transactions
-                    at restaurants and food delivery services.
-                  </p>
-
-                  <button className="mt-4 text-sm font-semibold text-[#008f43]">
-                    View food transactions →
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            {/* Suggestions */}
-            <div className="border-t border-[#e5ebe8] px-6 py-4">
-              <div className="flex flex-wrap gap-2">
-                {suggestions.map((item) => (
-                  <button
-                    key={item}
-                    onClick={() => setMessage(item)}
-                    className="rounded-full border border-[#dce5e1] bg-white px-4 py-2 text-xs font-medium text-[#52657e] transition hover:border-[#00a94f] hover:text-[#008f43]"
-                  >
-                    {item}
-                  </button>
+        <div className="grid min-w-0 gap-3 lg:grid-cols-[220px_minmax(0,1fr)]">
+          <aside aria-label="Conversation history" className="min-w-0 rounded-2xl border border-border bg-card p-3">
+            <h2 className="mb-2 px-2 text-sm font-semibold">Conversations</h2>
+            {conversations.length ? (
+              <div className="flex max-h-[calc(100dvh-13rem)] gap-1 overflow-auto lg:flex-col">
+                {conversations.map((chat) => (
+                  <Button key={chat.id} title={chat.title} variant={active?.id === chat.id ? "secondary" : "ghost"} size="sm" className="max-w-48 shrink-0 justify-start lg:max-w-full" aria-pressed={active?.id === chat.id} onClick={() => selectChat(chat.id)}>
+                    <MessageSquare /><span className="truncate">{chat.title}</span>
+                  </Button>
                 ))}
               </div>
-            </div>
-
-            {/* Input */}
-            <div className="px-6 pb-6">
-              <div className="flex items-center gap-3 rounded-xl border border-[#cfdad5] bg-white px-4 py-2.5 focus-within:border-[#00a94f]">
-                <button className="text-lg text-[#8290a2]">＋</button>
-
-                <input
-                  value={message}
-                  onChange={(e) => setMessage(e.target.value)}
-                  placeholder="Ask about your finances..."
-                  className="flex-1 bg-transparent text-sm text-[#07152f] outline-none placeholder:text-[#9aa6b5]"
-                />
-
-                <button
-                  onClick={() => setMessage("")}
-                  className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#00a94f] text-white"
-                >
-                  ↑
-                </button>
+            ) : <p className="px-2 pb-1 text-xs leading-5 text-muted-foreground">Your conversations will appear here.</p>}
+          </aside>
+          <section aria-label="Assistant conversation" className="flex h-[max(25rem,calc(100dvh-15rem))] min-w-0 flex-col overflow-hidden rounded-2xl border border-border bg-card lg:h-[max(28rem,calc(100dvh-11rem))]">
+            {active ? (
+              <MessageScrollerProvider key={active.id} autoScroll>
+                <MessageScroller className="min-h-0 flex-1">
+                  <MessageScrollerViewport aria-label="Conversation messages" tabIndex={0}>
+                    <MessageScrollerContent role="log" aria-live="polite" className="mx-auto max-w-3xl px-3 py-5 sm:px-6">
+                      {active.turns.map((turn) => (
+                        <MessageScrollerItem key={turn.id} messageId={turn.id} scrollAnchor>
+                          <MessageGroup className="gap-4">
+                            <Message align="end" aria-label="Your message"><MessageContent><Bubble align="end" variant="muted"><BubbleContent className="whitespace-pre-wrap">{turn.prompt}</BubbleContent></Bubble></MessageContent></Message>
+                            <Message aria-label="Assistant reply">
+                              <MessageAvatar className="size-8 self-start bg-accent text-primary"><Bot className="size-4" /></MessageAvatar>
+                              <MessageContent>
+                                <Bubble variant="outline"><BubbleContent className="whitespace-pre-wrap">{turn.reply}</BubbleContent></Bubble>
+                                {turn.change && !turn.result && (
+                                  <Alert className="max-w-lg border-primary/35 bg-accent">
+                                    <PencilLine /><AlertTitle>Review budget change</AlertTitle>
+                                    <AlertDescription>
+                                      <p>{turn.change.budget.category} · {turn.change.budget.month} · {formatCurrency(turn.change.budget.limit)} → {formatCurrency(turn.change.limit)}</p>
+                                      <div className="mt-3 flex flex-wrap gap-2">
+                                        <Button size="sm" onClick={() => resolveChange(turn, true)}>Apply change</Button>
+                                        <Button size="sm" variant="outline" onClick={() => resolveChange(turn, false)}>Cancel</Button>
+                                      </div>
+                                    </AlertDescription>
+                                  </Alert>
+                                )}
+                                {turn.result && <Alert className="max-w-lg">{turn.result.month && <CircleCheck className="text-success" />}<AlertTitle>{turn.result.text}</AlertTitle>{turn.result.month && <AlertDescription><Link href={`/budgets?month=${turn.result.month}`} className={buttonVariants({ variant: "link", size: "sm" })}>View budgets</Link></AlertDescription>}</Alert>}
+                              </MessageContent>
+                            </Message>
+                          </MessageGroup>
+                        </MessageScrollerItem>
+                      ))}
+                    </MessageScrollerContent>
+                  </MessageScrollerViewport>
+                  <MessageScrollerButton />
+                </MessageScroller>
+              </MessageScrollerProvider>
+            ) : (
+              <div className="grid min-h-0 flex-1 place-items-center overflow-auto p-4">
+                <div className="w-full max-w-lg text-center">
+                  <span className="mx-auto grid size-12 place-items-center rounded-2xl bg-accent text-primary"><Bot className="size-6" /></span>
+                  <h2 className="mt-3 text-xl font-semibold">What would you like to check?</h2>
+                  <div className="mt-4 grid gap-2 sm:grid-cols-2">
+                    {suggestions.map((prompt) => <Button key={prompt} variant="outline" size="sm" className="h-auto min-h-8 whitespace-normal py-1.5" onClick={() => { setMessage(prompt); composer.current?.focus(); }}>{prompt}</Button>)}
+                  </div>
+                </div>
               </div>
-
-              <p className="mt-3 text-center text-[11px] text-[#9aa6b5]">
-                Artha AI can make mistakes. Consider verifying important
-                financial information.
-              </p>
-            </div>
-          </div>
+            )}
+            <form onSubmit={send} className="shrink-0 border-t border-border bg-card px-3 py-3 sm:px-5">
+              <div className="mx-auto max-w-3xl space-y-2">
+                {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
+                <InputGroup className="items-end rounded-xl bg-background">
+                  <InputGroupTextarea ref={composer} rows={2} className="max-h-32 min-h-12 resize-none py-2.5" aria-label="Ask about your finances" placeholder="Ask about your finances…" value={message} maxLength={500} onChange={(event) => setMessage(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                        event.preventDefault();
+                        event.currentTarget.form?.requestSubmit();
+                      }
+                    }} />
+                  <InputGroupAddon align="inline-end" className="pb-2"><InputGroupButton variant="default" size="icon-sm" type="submit" aria-label="Send message" disabled={!message.trim()}><ArrowUp /></InputGroupButton></InputGroupAddon>
+                </InputGroup>
+              </div>
+            </form>
+          </section>
         </div>
-      </main>
-    </div>
-  );
-}
-
-function CompareBar({
-  label,
-  value,
-  width,
-  muted,
-}: {
-  label: string;
-  value: string;
-  width: string;
-  muted?: boolean;
-}) {
-  return (
-    <div>
-      <div className="mb-2 flex justify-between text-xs">
-        <span className="text-[#718198]">{label}</span>
-        <span className="font-medium text-[#52657e]">{value}</span>
       </div>
-
-      <div className="h-2 overflow-hidden rounded-full bg-[#e1e8e5]">
-        <div
-          className={`h-full rounded-full ${
-            muted ? "bg-[#cbd2d8]" : "bg-[#00a94f]"
-          }`}
-          style={{ width }}
-        />
-      </div>
-    </div>
+    </AppShell>
   );
 }

@@ -1,475 +1,119 @@
-const monthlyData = [
-  { month: "Mar", income: 42000, expenses: 26000 },
-  { month: "Apr", income: 45000, expenses: 28000 },
-  { month: "May", income: 44000, expenses: 30000 },
-  { month: "Jun", income: 47000, expenses: 29000 },
-  { month: "Jul", income: 48000, expenses: 31000 },
-  { month: "Aug", income: 50000, expenses: 31200 },
-];
+"use client";
 
-const categories = [
-  { name: "Food", amount: "₹7,200", percent: 23, color: "bg-[#00a94f]" },
-  { name: "Shopping", amount: "₹5,000", percent: 16, color: "bg-[#536dfe]" },
-  { name: "Transport", amount: "₹3,100", percent: 10, color: "bg-[#8b5cf6]" },
-  { name: "Bills", amount: "₹2,800", percent: 9, color: "bg-[#f59e0b]" },
-];
+import { useState } from "react";
+import Link from "next/link";
+import { ArrowDownLeft, ArrowRight, ArrowUpRight, ChartNoAxesCombined, Wallet } from "lucide-react";
+import { AppShell } from "@/components/layout/AppShell";
+import { PageHeader } from "@/components/ui/PageHeader";
+import { SectionCard } from "@/components/ui/SectionCard";
+import { StatCard } from "@/components/ui/StatCard";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Progress } from "@/components/ui/progress";
+import { categories, transactionTotals, useTransactions } from "@/lib/transactions";
+import { formatCurrency, localDate } from "@/lib/utils";
+
+const monthName = new Intl.DateTimeFormat("en-IN", { month: "short" });
+const share = new Intl.NumberFormat("en-IN", { style: "percent", maximumFractionDigits: 1 });
+const colors = ["#ad92fa", "#73dfb4", "#f0bc72", "#ff94ad", "#a1b8ff", "#f6a8f2", "#73d6e8", "#f4db91"];
+
+function adjacent(month: string, offset: number) {
+  const [year, period] = month.split("-").map(Number);
+  return new Date(year, period - 1 + offset, 1);
+}
+
+function delta(current: number, before: number) {
+  const change = (Math.round(current * 100) - Math.round(before * 100)) / 100;
+  return change === 0 ? "Same as previous month" : `${change > 0 ? "+" : "−"}${formatCurrency(Math.abs(change))} vs previous month`;
+}
 
 export default function AnalyticsPage() {
+  const transactions = useTransactions();
+  const [month, setMonth] = useState(() => localDate().slice(0, 7));
+  const [range, setRange] = useState(6);
+  const monthly = transactions.filter(({ date }) => date.startsWith(month));
+  const totals = transactionTotals(monthly);
+  const prior = transactionTotals(transactions.filter(({ date }) => date.startsWith(localDate(adjacent(month, -1)).slice(0, 7))));
+  const spending = categories.map((category, index) => ({
+    category, color: colors[index],
+    amount: transactionTotals(monthly.filter((item) => item.category === category)).expenses,
+  })).filter((item) => item.amount > 0).sort((a, b) => b.amount - a.amount);
+  let position = 0;
+  const segments = [];
+  for (const { color, amount } of spending) {
+    const start = position;
+    position += amount / totals.expenses * 100;
+    segments.push(`${color} ${start}% ${Math.min(position, 100)}%`);
+  }
+  const trend = Array.from({ length: range }, (_, index) => {
+    const date = adjacent(month, index - range + 1);
+    const key = localDate(date).slice(0, 7);
+    return { key, label: monthName.format(date), ...transactionTotals(transactions.filter((item) => item.date.startsWith(key))) };
+  });
+  const scale = Math.max(1, ...trend.flatMap(({ income, expenses }) => [income, expenses]));
+  const top = monthly.filter(({ type }) => type === "expense").sort((a, b) => b.amount - a.amount).slice(0, 5);
+
   return (
-    <div className="min-h-screen bg-[#f8faf9] text-[#07152f]">
-      {/* Header */}
-      <header className="fixed left-0 right-0 top-0 z-20 h-[88px] border-b border-[#e2e8e5] bg-white">
-        <div className="ml-[277px] flex h-full items-center justify-between px-8">
-          <div className="flex h-11 w-[355px] items-center rounded-xl border border-[#dce5e1] bg-white px-4 text-sm text-[#8a98a8]">
-            <span className="mr-3">⌕</span>
-            Search...
-          </div>
-
-          <div className="flex items-center gap-6">
-            <span className="text-xl text-[#637287]">♧</span>
-            <span className="text-xl text-[#637287]">□</span>
-
-            <div className="h-8 w-px bg-[#e2e8e5]" />
-
-            <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 items-center justify-center rounded-full bg-[#dff7e8] text-sm font-semibold text-[#008f43]">
-                SR
-              </div>
-
-              <div>
-                <p className="text-sm font-semibold">Suraj</p>
-                <p className="text-xs text-[#8290a2]">Personal</p>
-              </div>
-
-              <span className="text-xs text-[#718096]">⌄</span>
-            </div>
-          </div>
+    <AppShell>
+      <div className="mx-auto max-w-[1500px] space-y-5 p-5 md:p-8">
+        <PageHeader eyebrow="Finance / Analytics" title="Analytics" description="Compare your cash flow and see where your money went." actions={
+          <Input className="h-10" aria-label="Analytics month" type="month" value={month} min="1900-01" max="9999-12" onChange={(event) => {
+            if (/^\d{4}-(0[1-9]|1[0-2])$/.test(event.target.value)) setMonth(event.target.value);
+          }} />
+        } />
+        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <StatCard label="Income" value={formatCurrency(totals.income)} description={delta(totals.income, prior.income)} icon={ArrowDownLeft} />
+          <StatCard label="Expenses" value={formatCurrency(totals.expenses)} description={delta(totals.expenses, prior.expenses)} icon={ArrowUpRight} />
+          <StatCard label="Net cash flow" value={formatCurrency(totals.balance)} description={delta(totals.balance, prior.balance)} icon={Wallet} />
+          <StatCard label="Savings rate" value={totals.income ? share.format(totals.balance / totals.income) : "—"} description={totals.income ? "Share of income retained" : "Available after recording income"} icon={ChartNoAxesCombined} />
         </div>
-      </header>
-
-      {/* Sidebar */}
-      <aside className="fixed bottom-0 left-0 top-0 w-[277px] border-r border-[#e2e8e5] bg-white">
-        <div className="border-b border-[#e2e8e5] px-7 py-7">
-          <h1 className="font-serif text-[25px] font-bold tracking-tight">
-            ARTHA
-          </h1>
-
-          <p className="mt-0.5 text-[11px] tracking-wide text-[#8190a4]">
-            FINANCIAL INTELLIGENCE
-          </p>
-        </div>
-
-        <nav className="px-4 pt-7">
-          <p className="px-3 text-xs font-semibold tracking-wide text-[#8a98a8]">
-            OVERVIEW
-          </p>
-
-          <div className="mt-5 space-y-2">
-            <a
-              href="/dashboard"
-              className="flex h-12 items-center gap-4 rounded-xl px-4 text-[#52657e]"
-            >
-              <span>▦</span>
-              Dashboard
-            </a>
-
-            <a
-              href="/transactions"
-              className="flex h-12 items-center gap-4 rounded-xl px-4 text-[#52657e]"
-            >
-              <span>▣</span>
-              Transactions
-            </a>
-
-            <a
-              href="/budgets"
-              className="flex h-12 items-center gap-4 rounded-xl px-4 text-[#52657e]"
-            >
-              <span>▱</span>
-              Budgets
-            </a>
-
-            <a
-              href="/savings-goals"
-              className="flex h-12 items-center gap-4 rounded-xl px-4 text-[#52657e]"
-            >
-              <span>◎</span>
-              Savings Goals
-            </a>
-
-            <a
-              href="/analytics"
-              className="flex h-12 items-center gap-4 rounded-xl bg-[#e9f9ef] px-4 font-medium text-[#008f43]"
-            >
-              <span>↗</span>
-              Analytics
-            </a>
-          </div>
-
-          <p className="mt-10 px-3 text-xs font-semibold tracking-wide text-[#8a98a8]">
-            INTELLIGENCE
-          </p>
-
-          <a
-            href="/ai-assistant"
-            className="mt-5 flex h-12 items-center justify-between rounded-xl px-4 text-[#52657e]"
-          >
-            <div className="flex items-center gap-4">
-              <span className="text-[#00a94f]">✣</span>
-              AI Assistant
+        <div className="grid gap-4 xl:grid-cols-[1.5fr_1fr]">
+          <SectionCard>
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div><h2 className="text-xl font-semibold">Cash flow trend</h2><p className="text-sm text-muted-foreground">Select a month to inspect its activity.</p></div>
+              <div role="group" aria-label="Trend range" className="flex gap-1">
+                {[3, 6, 12].map((value) => <Button key={value} size="sm" variant={range === value ? "secondary" : "ghost"} aria-pressed={range === value} onClick={() => setRange(value)}>{value}M</Button>)}
+              </div>
             </div>
-
-            <span className="h-2 w-2 rounded-full bg-[#00a94f]" />
-          </a>
-        </nav>
-
-        <a
-          href="/settings"
-          className="absolute bottom-6 left-4 right-4 flex h-12 items-center gap-4 px-4 text-[#52657e]"
-        >
-          <span>⚙</span>
-          Settings
-        </a>
-      </aside>
-
-      {/* Main */}
-      <main className="ml-[277px] pt-[88px]">
-        <div className="px-11 py-10">
-          {/* Page Heading */}
-          <div className="flex items-end justify-between">
-            <div>
-              <div className="mb-2 text-sm text-[#718198]">
-                Finance / Analytics
-              </div>
-
-              <h2 className="font-serif text-[43px] font-bold tracking-tight">
-                Analytics
-              </h2>
-
-              <p className="mt-2 text-[15px] text-[#718198]">
-                Understand your spending patterns and financial progress.
-              </p>
-            </div>
-
-            <div className="flex items-center gap-3">
-              <button className="rounded-xl border border-[#dce5e1] bg-white px-4 py-3 text-sm text-[#52657e]">
-                Jul 2026
-              </button>
-
-              <button className="rounded-xl border border-[#dce5e1] bg-white px-4 py-3 text-sm text-[#52657e]">
-                Aug 2026
-              </button>
-            </div>
-          </div>
-
-          {/* Stats */}
-          <div className="mt-9 grid grid-cols-4 gap-5">
-            <StatCard
-              label="TOTAL INCOME"
-              value="₹50,000"
-              change="+5.2%"
-              text="vs last month"
-              icon="↓"
-              positive
-            />
-
-            <StatCard
-              label="TOTAL EXPENSES"
-              value="₹31,200"
-              change="-2.1%"
-              text="vs last month"
-              icon="↑"
-              positive
-            />
-
-            <StatCard
-              label="SAVINGS"
-              value="₹18,800"
-              change="+12.5%"
-              text="vs last month"
-              icon="◆"
-              positive
-            />
-
-            <StatCard
-              label="SAVINGS RATE"
-              value="37.6%"
-              change="+2.1%"
-              text="vs last month"
-              icon="%"
-              positive
-            />
-          </div>
-
-          {/* Main Charts */}
-          <div className="mt-6 grid grid-cols-[1.65fr_1fr] gap-5">
-            {/* Income vs Expenses */}
-            <section className="rounded-2xl border border-[#dfe7e4] bg-white p-6">
-              <div className="flex items-start justify-between">
-                <div>
-                  <h3 className="font-serif text-xl font-bold">
-                    Income vs Expenses
-                  </h3>
-
-                  <p className="mt-1 text-sm text-[#8290a2]">
-                    Monthly financial activity
-                  </p>
-                </div>
-
-                <button className="text-[#718198]">•••</button>
-              </div>
-
-              <div className="mt-8">
-                <div className="flex h-[285px] items-end justify-between gap-5 border-b border-[#e8eeeb] px-2">
-                  {monthlyData.map((item) => {
-                    const incomeHeight = (item.income / 55000) * 235;
-                    const expenseHeight = (item.expenses / 55000) * 235;
-
-                    return (
-                      <div
-                        key={item.month}
-                        className="flex h-full flex-1 items-end justify-center gap-2"
-                      >
-                        <div
-                          className="w-5 rounded-t-md bg-[#17233b]"
-                          style={{ height: `${incomeHeight}px` }}
-                          title={`Income ₹${item.income.toLocaleString(
-                            "en-IN"
-                          )}`}
-                        />
-
-                        <div
-                          className="w-5 rounded-t-md bg-[#e98b8b]"
-                          style={{ height: `${expenseHeight}px` }}
-                          title={`Expenses ₹${item.expenses.toLocaleString(
-                            "en-IN"
-                          )}`}
-                        />
-                      </div>
-                    );
-                  })}
-                </div>
-
-                <div className="mt-3 flex justify-between px-2 text-xs text-[#8290a2]">
-                  {monthlyData.map((item) => (
-                    <span key={item.month}>{item.month}</span>
-                  ))}
-                </div>
-
-                <div className="mt-6 flex justify-center gap-6 text-xs text-[#718198]">
-                  <div className="flex items-center gap-2">
-                    <span className="h-2.5 w-2.5 rounded-full bg-[#17233b]" />
-                    Income
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <span className="h-2.5 w-2.5 rounded-full bg-[#e98b8b]" />
-                    Expenses
-                  </div>
-                </div>
-              </div>
-            </section>
-
-            {/* Spending Category */}
-            <section className="rounded-2xl border border-[#dfe7e4] bg-white p-6">
-              <div className="flex items-start justify-between">
-                <div>
-                  <h3 className="font-serif text-xl font-bold">
-                    Spending by Category
-                  </h3>
-
-                  <p className="mt-1 text-sm text-[#8290a2]">
-                    This month
-                  </p>
-                </div>
-
-                <button className="text-[#718198]">•••</button>
-              </div>
-
-              <div className="mt-7 flex justify-center">
-                <div className="relative flex h-48 w-48 items-center justify-center rounded-full bg-[conic-gradient(#00a94f_0_23%,#536dfe_23%_39%,#8b5cf6_39%_49%,#f59e0b_49%_58%,#e8eeeb_58%_100%)]">
-                  <div className="flex h-32 w-32 flex-col items-center justify-center rounded-full bg-white">
-                    <p className="font-serif text-2xl font-bold">₹31.2k</p>
-                    <p className="text-xs text-[#8290a2]">Total spent</p>
-                  </div>
-                </div>
-              </div>
-
-              <div className="mt-7 space-y-3">
-                {categories.map((category) => (
-                  <div
-                    key={category.name}
-                    className="flex items-center justify-between text-sm"
-                  >
-                    <div className="flex items-center gap-3">
-                      <span
-                        className={`h-2.5 w-2.5 rounded-full ${category.color}`}
-                      />
-
-                      <span className="text-[#52657e]">
-                        {category.name}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center gap-3">
-                      <span className="font-medium">{category.amount}</span>
-                      <span className="text-xs text-[#8290a2]">
-                        {category.percent}%
-                      </span>
-                    </div>
-                  </div>
+            <div className="mt-5 overflow-x-auto">
+              <div className="grid gap-1" style={{ gridTemplateColumns: `repeat(${range}, minmax(29px, 1fr))` }}>
+                {trend.map((entry) => (
+                  <button key={entry.key} type="button" onClick={() => setMonth(entry.key)} aria-pressed={entry.key === month} title={`${entry.key} · Income ${formatCurrency(entry.income)} · Expenses ${formatCurrency(entry.expenses)}`} aria-label={`${entry.key}: income ${formatCurrency(entry.income)}, expenses ${formatCurrency(entry.expenses)}`} className="rounded-lg px-1 pb-2 pt-1 text-xs text-muted-foreground hover:bg-muted aria-pressed:bg-accent aria-pressed:text-foreground">
+                    <span className="flex h-44 items-end justify-center gap-1 border-b border-border bg-[repeating-linear-gradient(to_top,transparent_0%,transparent_24%,var(--border)_25%,transparent_26%)]">
+                      <i className="w-2/5 rounded-t bg-chart-2" style={{ height: `${entry.income / scale * 100}%` }} />
+                      <i className="w-2/5 rounded-t bg-chart-1" style={{ height: `${entry.expenses / scale * 100}%` }} />
+                    </span>
+                    <span className="mt-2 block truncate">{entry.label}</span>
+                  </button>
                 ))}
               </div>
-            </section>
-          </div>
-
-          {/* Bottom Section */}
-          <div className="mt-6 grid grid-cols-2 gap-5">
-            {/* Financial Health */}
-            <section className="rounded-2xl border border-[#dfe7e4] bg-white p-6">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h3 className="font-serif text-xl font-bold">
-                    Financial Health
-                  </h3>
-
-                  <p className="mt-1 text-sm text-[#8290a2]">
-                    Your overall financial position
-                  </p>
+            </div>
+            <div className="mt-4 flex flex-wrap gap-4 text-sm text-muted-foreground"><span><i className="mr-2 inline-block size-2 rounded-full bg-chart-2" />Income</span><span><i className="mr-2 inline-block size-2 rounded-full bg-chart-1" />Expenses</span></div>
+          </SectionCard>
+          <SectionCard>
+            <h2 className="text-xl font-semibold">Spending by category</h2>
+            {spending.length ? (
+              <div className="mt-4 grid items-center gap-5 sm:grid-cols-[auto_1fr]">
+                <div aria-hidden="true" className="mx-auto grid size-32 place-items-center rounded-full p-3" style={{ background: `conic-gradient(${segments.join(", ")})` }}>
+                  <div className="grid size-full place-content-center rounded-full bg-card text-center"><span className="text-xs text-muted-foreground">Spent</span><strong className="text-sm">{formatCurrency(totals.expenses)}</strong></div>
                 </div>
-
-                <div className="flex h-12 w-12 items-center justify-center rounded-full border-4 border-[#00a94f] text-sm font-bold text-[#008f43]">
-                  82
-                </div>
+                <ul className="space-y-3">
+                  {spending.map(({ category, amount, color }) => (
+                    <li key={category}>
+                      <div className="mb-1 flex flex-wrap justify-between gap-x-3 text-sm"><span><i className="mr-2 inline-block size-2 rounded-full" style={{ background: color }} />{category}</span><span>{formatCurrency(amount)} <small className="text-muted-foreground">{share.format(amount / totals.expenses)}</small></span></div>
+                      <Progress aria-label={`${category} share of expenses`} value={Math.min(100, amount / totals.expenses * 100)} />
+                    </li>
+                  ))}
+                </ul>
               </div>
-
-              <div className="mt-6 rounded-xl bg-[#f5f8f7] p-4 text-sm leading-6 text-[#65768b]">
-                Your financial health improved because your savings rate
-                increased and your discretionary spending decreased.
-              </div>
-
-              <HealthBar label="Savings Rate" value="90%" width="90%" />
-              <HealthBar label="Budget Adherence" value="78%" width="78%" />
-              <HealthBar label="Goal Progress" value="85%" width="85%" />
-            </section>
-
-            {/* AI Insights */}
-            <section className="rounded-2xl border border-[#d6eee0] bg-[#effbf4] p-6">
-              <div className="flex items-center gap-3">
-                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#00a94f] text-white">
-                  ✣
-                </div>
-
-                <div>
-                  <h3 className="font-serif text-xl font-bold">
-                    AI Insights
-                  </h3>
-
-                  <p className="text-sm text-[#8290a2]">
-                    Personalized observations
-                  </p>
-                </div>
-              </div>
-
-              <div className="mt-6 space-y-3">
-                <Insight text="Your savings increased in May and June despite higher travel expenses." />
-
-                <Insight text="Keep shopping below ₹4,000/month to stay on track with your yearly goal." />
-
-                <Insight text="Maintaining your current savings rate could accelerate your emergency fund completion." />
-              </div>
-
-              <button className="mt-5 text-sm font-semibold text-[#008f43]">
-                View all insights →
-              </button>
-            </section>
-          </div>
+            ) : <p className="mt-4 rounded-lg bg-muted p-4 text-sm text-muted-foreground">No expenses recorded for this month.</p>}
+          </SectionCard>
         </div>
-      </main>
-    </div>
-  );
-}
-
-function StatCard({
-  label,
-  value,
-  change,
-  text,
-  icon,
-  positive,
-}: {
-  label: string;
-  value: string;
-  change: string;
-  text: string;
-  icon: string;
-  positive?: boolean;
-}) {
-  return (
-    <div className="rounded-2xl border border-[#dfe7e4] bg-white p-6">
-      <div className="flex items-start justify-between">
-        <p className="text-xs font-semibold tracking-wide text-[#718198]">
-          {label}
-        </p>
-
-        <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#f3f7f5] text-sm text-[#52657e]">
-          {icon}
-        </div>
+        <SectionCard>
+          <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-xl font-semibold">Largest expenses</h2><Link href="/transactions" className={buttonVariants({ variant: "outline", size: "sm" })}>View transactions <ArrowRight /></Link></div>
+          {top.length ? <ul className="mt-3 divide-y divide-border">{top.map((entry) => <li key={entry.id} className="flex justify-between gap-3 py-3 text-sm"><span className="min-w-0 break-words">{entry.description}<small className="block text-muted-foreground">{entry.category} · {entry.date}</small></span><strong>{formatCurrency(entry.amount)}</strong></li>)}</ul> : <p className="mt-3 text-sm text-muted-foreground">Expenses will appear here after you record them.</p>}
+        </SectionCard>
       </div>
-
-      <p className="mt-5 font-serif text-[28px] font-bold">{value}</p>
-
-      <div className="mt-3 flex gap-2 text-xs">
-        <span
-          className={
-            positive ? "font-semibold text-[#00a94f]" : "text-[#e25555]"
-          }
-        >
-          {change}
-        </span>
-
-        <span className="text-[#8290a2]">{text}</span>
-      </div>
-    </div>
-  );
-}
-
-function HealthBar({
-  label,
-  value,
-  width,
-}: {
-  label: string;
-  value: string;
-  width: string;
-}) {
-  return (
-    <div className="mt-5">
-      <div className="mb-2 flex justify-between text-xs">
-        <span className="text-[#65768b]">{label}</span>
-        <span className="font-semibold text-[#52657e]">{value}</span>
-      </div>
-
-      <div className="h-1.5 overflow-hidden rounded-full bg-[#e5ece8]">
-        <div
-          className="h-full rounded-full bg-[#00a94f]"
-          style={{ width }}
-        />
-      </div>
-    </div>
-  );
-}
-
-function Insight({ text }: { text: string }) {
-  return (
-    <div className="rounded-xl border border-[#d6eee0] bg-white/70 p-4">
-      <div className="flex gap-3">
-        <span className="mt-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#d9f6e5] text-xs text-[#008f43]">
-          ✓
-        </span>
-
-        <p className="text-sm leading-5 text-[#52657e]">{text}</p>
-      </div>
-    </div>
+    </AppShell>
   );
 }
