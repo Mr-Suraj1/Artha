@@ -38,8 +38,8 @@ export function createLocalCollection<T>(key: string) {
   }
 
   return {
-    useRecords() {
-      return useSyncExternalStore(subscribe, read, () => empty);
+    useRecords(enabled = true) {
+      return useSyncExternalStore(enabled ? subscribe : () => () => undefined, enabled ? read : () => empty, () => empty);
     },
     update(change: (records: T[]) => T[]) {
       window.localStorage.setItem(storageKey(), JSON.stringify(change(read())));

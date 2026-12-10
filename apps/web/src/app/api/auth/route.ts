@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { hostedWorkspace } from "@/lib/hosting";
 import { createAccount, createSession, db, findAccount, hashToken, issueReset, readSession, resetPassword, sessionCookie, sessionSeconds, verifyPassword } from "@/lib/accounts";
 
 function error(message: string, status = 400) {
@@ -6,6 +7,7 @@ function error(message: string, status = 400) {
 }
 
 export async function POST(request: NextRequest) {
+  if (hostedWorkspace()) return error("Sign in with Clerk to use the hosted workspace.", 404);
   const origin = request.headers.get("origin");
   const host = request.headers.get("host");
   if (!host || origin !== `${request.nextUrl.protocol}//${host}`) return error("Invalid request origin.", 403);

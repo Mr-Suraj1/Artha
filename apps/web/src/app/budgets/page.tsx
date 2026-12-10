@@ -11,7 +11,7 @@ import { SectionCard } from "@/components/ui/SectionCard";
 import { StatCard } from "@/components/ui/StatCard";
 import { Button } from "@/components/ui/button";
 import { categories, transactionTotals, useTransactions, type Category } from "@/lib/transactions";
-import { updateBudgets, useBudgets } from "@/lib/plans";
+import { useUpdateBudgets, useBudgets } from "@/lib/plans";
 import { formatCurrency, localDate } from "@/lib/utils";
 
 export default function BudgetsPage() {
@@ -29,6 +29,9 @@ function BudgetWorkspace({ initialMonth }: { initialMonth: string }) {
   const [category, setCategory] = useState<Category>("Food");
   const [limit, setLimit] = useState("");
   const [editing, setEditing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const updateBudgets = useUpdateBudgets();
   const budgets = useBudgets().filter((budget) => budget.month === month);
   const transactions = useTransactions().filter((transaction) => transaction.date.startsWith(month));
   const rows = budgets.map((budget) => ({
@@ -38,15 +41,23 @@ function BudgetWorkspace({ initialMonth }: { initialMonth: string }) {
   const total = rows.reduce((sum, budget) => sum + budget.limit, 0);
   const spent = rows.reduce((sum, budget) => sum + budget.spent, 0);
 
-  function save(event: FormEvent<HTMLFormElement>) {
+  async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const amount = Number(limit);
-    if (!Number.isFinite(amount) || amount <= 0) return;
-    updateBudgets((current) => [
-      ...current.filter((budget) => budget.month !== month || budget.category !== category),
-      { month, category, limit: amount },
-    ]);
-    setEditing(false);
+    if (saving || !Number.isFinite(amount) || amount <= 0) return;
+    setSaving(true);
+    setError("");
+    try {
+      await updateBudgets((current) => [
+        ...current.filter((budget) => budget.month !== month || budget.category !== category),
+        { month, category, limit: amount },
+      ]);
+      setEditing(false);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "Could not save the budget.");
+    } finally {
+      setSaving(false);
+    }
   }
 
   return (
@@ -78,9 +89,10 @@ function BudgetWorkspace({ initialMonth }: { initialMonth: string }) {
               <label className="grid gap-2 text-sm">Monthly limit (₹)
                 <input required type="number" min="0.01" step="0.01" value={limit} onChange={(event) => setLimit(event.target.value)} />
               </label>
-              <Button type="submit">Save Budget</Button>
+              <Button type="submit" disabled={saving}>Save Budget</Button>
               <Button type="button" variant="outline" onClick={() => setEditing(false)}>Cancel</Button>
             </form>
+            {error && <p role="alert" className="mt-3 text-sm text-destructive">{error}</p>}
           </SectionCard>
         )}
         <div className="mt-8 grid gap-4 md:grid-cols-3">

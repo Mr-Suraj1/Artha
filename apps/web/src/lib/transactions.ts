@@ -1,8 +1,9 @@
 "use client";
 
-import { createLocalCollection } from "./local-collection";
+import { createWorkspaceCollection } from "./workspace-collection";
+import { categories } from "./workspace-data";
 
-export const categories = ["Food", "Transport", "Shopping", "Bills", "Entertainment", "Health", "Education", "Other"] as const;
+export { categories };
 export type Category = (typeof categories)[number];
 export type TransactionType = "expense" | "income";
 export type Transaction = {
@@ -15,8 +16,8 @@ export type Transaction = {
   createdAt: string;
 };
 
-export const { useRecords: useTransactions, update: updateTransactions } =
-  createLocalCollection<Transaction>("artha.transactions.v1");
+export const { useRecords: useTransactions, useUpdate: useUpdateTransactions } =
+  createWorkspaceCollection<Transaction>("transactions", "artha.transactions.v1");
 
 export function transactionTotals(transactions: Transaction[]) {
   let income = 0;

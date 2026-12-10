@@ -33,7 +33,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { ToastProvider, useToast } from "@/components/ui/toast";
 import { formatCurrency, localDate } from "@/lib/utils";
-import { categories, transactionTotals, useTransactions, updateTransactions as setTransactions, type Category, type Transaction, type TransactionType } from "@/lib/transactions";
+import { categories, transactionTotals, useTransactions, useUpdateTransactions, type Category, type Transaction, type TransactionType } from "@/lib/transactions";
 
 type SortOrder = "newest" | "oldest";
 type TransactionForm = Omit<Transaction, "id" | "createdAt">;
@@ -52,13 +52,13 @@ function TransactionsEntry() {
 
 function TransactionsContent({ startCreating }: { startCreating: boolean }) {
   const transactions = useTransactions();
+  const setTransactions = useUpdateTransactions();
   const [search, setSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState<"all" | TransactionType>("all");
   const [categoryFilter, setCategoryFilter] = useState<"all" | Category>("all");
   const [sortOrder, setSortOrder] = useState<SortOrder>("newest");
   const [modalOpen, setModalOpen] = useState(startCreating);
   const [editing, setEditing] = useState<Transaction | null>(null);
-  const [deletedTransaction, setDeletedTransaction] = useState<Transaction | null>(null);
   const { toast } = useToast();
 
   const { income, expenses } = transactionTotals(transactions);
@@ -88,21 +88,27 @@ function TransactionsContent({ startCreating }: { startCreating: boolean }) {
     if (startCreating) window.history.replaceState(null, "", "/transactions");
   }
 
-  function removeTransaction(transaction: Transaction) {
-    setDeletedTransaction(transaction);
-    setTransactions((current) => current.filter((item) => item.id !== transaction.id));
-    toast({
-      title: "Transaction deleted",
-      description: `${transaction.description} was removed.`,
-      action: {
-        label: "Undo",
-        onClick: () => {
-          setTransactions((current) => current.some((item) => item.id === transaction.id) ? current : [...current, transaction]);
-          setDeletedTransaction(null);
-          toast({ title: "Transaction restored", description: `${transaction.description} has been restored.` });
+  async function removeTransaction(transaction: Transaction) {
+    try {
+      await setTransactions((current) => current.filter((item) => item.id !== transaction.id));
+      toast({
+        title: "Transaction deleted",
+        description: `${transaction.description} was removed.`,
+        action: {
+          label: "Undo",
+          onClick: async () => {
+            try {
+              await setTransactions((current) => current.some((item) => item.id === transaction.id) ? current : [...current, transaction]);
+              toast({ title: "Transaction restored", description: `${transaction.description} has been restored.` });
+            } catch {
+              toast({ title: "Could not restore transaction", description: "Check your connection and try again." });
+            }
+          },
         },
-      },
-    });
+      });
+    } catch {
+      toast({ title: "Could not delete transaction", description: "Check your connection and try again." });
+    }
   }
 
   return (
@@ -189,17 +195,17 @@ function TransactionsContent({ startCreating }: { startCreating: boolean }) {
           )}
         </SectionCard>
       </div>
-      {modalOpen ? <TransactionDialog initial={editing} onClose={closeDialog} onSave={(form) => {
+      {modalOpen ? <TransactionDialog initial={editing} onClose={closeDialog} onSave={async (form) => {
         if (editing) {
-          setTransactions((current) => current.map((transaction) => transaction.id === editing.id ? { ...transaction, ...form } : transaction));
+          await setTransactions((current) => current.map((transaction) => transaction.id === editing.id ? { ...transaction, ...form } : transaction));
           toast({ title: "Transaction updated", description: `${form.description} was updated successfully.` });
         } else {
-          setTransactions((current) => [{ ...form, id: crypto.randomUUID(), createdAt: new Date().toISOString() }, ...current]);
+          const transaction = { ...form, id: crypto.randomUUID(), createdAt: new Date().toISOString() };
+          await setTransactions((current) => [transaction, ...current]);
           toast({ title: "Transaction added", description: `${form.description} was added successfully.` });
         }
         closeDialog();
       }} /> : null}
-      {deletedTransaction ? <span className="sr-only" aria-hidden="true">{deletedTransaction.id}</span> : null}
     </AppShell>
   );
 }
@@ -259,9 +265,11 @@ function EmptyState({ hasFilters, onClear, onAdd }: { hasFilters: boolean; onCle
   </div>;
 }
 
-function TransactionDialog({ initial, onClose, onSave }: { initial: Transaction | null; onClose: () => void; onSave: (form: TransactionForm) => void }) {
+function TransactionDialog({ initial, onClose, onSave }: { initial: Transaction | null; onClose: () => void; onSave: (form: TransactionForm) => Promise<void> }) {
   const [form, setForm] = useState<TransactionForm>(initial ? { type: initial.type, amount: initial.amount, description: initial.description, category: initial.category, date: initial.date } : emptyForm());
   const [errors, setErrors] = useState<FormErrors>({});
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState("");
   const firstInput = useRef<HTMLInputElement>(null);
   useEffect(() => {
     firstInput.current?.focus();
@@ -274,7 +282,7 @@ function TransactionDialog({ initial, onClose, onSave }: { initial: Transaction 
     setForm((current) => ({ ...current, [key]: value }));
     setErrors((current) => ({ ...current, [key]: undefined }));
   }
-  function submit(event: React.FormEvent<HTMLFormElement>) {
+  async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const nextErrors: FormErrors = {};
     if (!form.amount || form.amount <= 0) nextErrors.amount = "Enter an amount greater than 0.";
@@ -282,7 +290,16 @@ function TransactionDialog({ initial, onClose, onSave }: { initial: Transaction 
     if (!form.category) nextErrors.category = "Choose a category.";
     if (!form.date) nextErrors.date = "Choose a date.";
     if (Object.keys(nextErrors).length > 0) { setErrors(nextErrors); return; }
-    onSave({ ...form, description: form.description.trim(), amount: Number(form.amount) });
+    if (saving) return;
+    setSaving(true);
+    setSaveError("");
+    try {
+      await onSave({ ...form, description: form.description.trim(), amount: Number(form.amount) });
+    } catch (error) {
+      setSaveError(error instanceof Error ? error.message : "Could not save the transaction.");
+    } finally {
+      setSaving(false);
+    }
   }
 
   return <div className="fixed inset-0 z-50 flex items-end justify-center bg-background/80 p-0 sm:items-center sm:p-5" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
@@ -291,10 +308,11 @@ function TransactionDialog({ initial, onClose, onSave }: { initial: Transaction 
       <form onSubmit={submit} className="mt-7 space-y-5">
         <fieldset><legend className="mb-2 text-sm font-medium">Transaction type</legend><div className="grid grid-cols-2 gap-2">{(["expense", "income"] as const).map((type) => <button key={type} type="button" onClick={() => update("type", type)} className={`inline-flex h-11 items-center justify-center gap-2 rounded-[10px] border text-sm font-semibold ${form.type === type ? type === "income" ? "border-income/50 bg-income/10 text-income" : "border-expense/50 bg-expense/10 text-expense" : "border-border bg-surface-elevated text-muted-foreground hover:text-foreground"}`}>{type === "income" ? <ArrowDownLeft className="h-4 w-4" /> : <ArrowUpRight className="h-4 w-4" />}{type === "income" ? "Income" : "Expense"}{form.type === type ? <Check className="h-3.5 w-3.5" /> : null}</button>)}</div></fieldset>
         <label className="block space-y-2"><span className="text-sm font-medium">Amount</span><div className="relative"><span aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm text-muted-foreground">₹</span><input ref={firstInput} required min="0.01" step="0.01" type="number" value={form.amount || ""} onChange={(event) => update("amount", Number(event.target.value))} placeholder="0" className="h-12 w-full bg-surface-elevated pl-8" /></div>{errors.amount ? <ErrorText message={errors.amount} /> : null}</label>
-        <label className="block space-y-2"><span className="text-sm font-medium">Description</span><input required type="text" value={form.description} onChange={(event) => update("description", event.target.value)} placeholder="What was this for?" className="h-12 w-full bg-surface-elevated" />{errors.description ? <ErrorText message={errors.description} /> : null}</label>
+        <label className="block space-y-2"><span className="text-sm font-medium">Description</span><input required maxLength={1000} type="text" value={form.description} onChange={(event) => update("description", event.target.value)} placeholder="What was this for?" className="h-12 w-full bg-surface-elevated" />{errors.description ? <ErrorText message={errors.description} /> : null}</label>
         <label className="block space-y-2"><span className="text-sm font-medium">Category</span><select aria-label="Category" required value={form.category} onChange={(event) => update("category", event.target.value as Category)} className="h-12 w-full bg-surface-elevated">{categories.map((category) => <option key={category} value={category}>{category}</option>)}</select>{errors.category ? <ErrorText message={errors.category} /> : null}</label>
         <label className="block space-y-2"><span className="text-sm font-medium">Date</span><div className="relative"><CalendarDays className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" /><input required type="date" value={form.date} onChange={(event) => update("date", event.target.value)} className="h-12 w-full bg-surface-elevated pl-10" /></div>{errors.date ? <ErrorText message={errors.date} /> : null}</label>
-        <div className="flex flex-col-reverse gap-2 border-t border-border pt-5 sm:flex-row sm:justify-end"><button type="button" onClick={onClose} className="inline-flex h-10 items-center justify-center rounded-[10px] border border-border bg-card px-4 text-sm font-medium hover:bg-muted">Cancel</button><button type="submit" className="inline-flex h-10 items-center justify-center rounded-[10px] bg-primary px-4 text-sm font-semibold text-primary-foreground hover:bg-primary/90">{initial ? "Save changes" : "Add transaction"}</button></div>
+        {saveError && <ErrorText message={saveError} />}
+        <div className="flex flex-col-reverse gap-2 border-t border-border pt-5 sm:flex-row sm:justify-end"><button type="button" onClick={onClose} className="inline-flex h-10 items-center justify-center rounded-[10px] border border-border bg-card px-4 text-sm font-medium hover:bg-muted">Cancel</button><button type="submit" disabled={saving} className="inline-flex h-10 items-center justify-center rounded-[10px] bg-primary px-4 text-sm font-semibold text-primary-foreground hover:bg-primary/90">{initial ? "Save changes" : "Add transaction"}</button></div>
       </form>
     </div>
   </div>;

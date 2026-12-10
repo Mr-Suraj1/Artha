@@ -11,8 +11,8 @@ import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } fro
 import { Message, MessageAvatar, MessageContent, MessageGroup } from "@/components/ui/message";
 import { MessageScroller, MessageScrollerButton, MessageScrollerContent, MessageScrollerItem, MessageScrollerProvider, MessageScrollerViewport } from "@/components/ui/message-scroller";
 import { proposeBudgetChange, type BudgetChange } from "@/lib/budget-command";
-import { createLocalCollection } from "@/lib/local-collection";
-import { updateBudgets, useBudgets, useGoals } from "@/lib/plans";
+import { createWorkspaceCollection } from "@/lib/workspace-collection";
+import { useUpdateBudgets, useBudgets, useGoals } from "@/lib/plans";
 import { categories, transactionTotals, useTransactions } from "@/lib/transactions";
 import { formatCurrency, localDate } from "@/lib/utils";
 
@@ -24,8 +24,8 @@ const suggestions = [
 type ActionResult = { text: string; month?: string };
 type Turn = { id: string; prompt: string; reply: string; change?: BudgetChange; result?: ActionResult };
 type Conversation = { id: string; title: string; turns: Turn[] };
-const { useRecords: useConversations, update: updateConversations } =
-  createLocalCollection<Conversation>("artha.conversations.v1");
+const { useRecords: useConversations, useUpdate: useUpdateConversations } =
+  createWorkspaceCollection<Conversation>("conversations", "artha.conversations.v1");
 
 export default function AIAssistantPage() {
   const [message, setMessage] = useState("");
@@ -33,6 +33,10 @@ export default function AIAssistantPage() {
   const [error, setError] = useState("");
   const composer = useRef<HTMLTextAreaElement>(null);
   const conversations = useConversations();
+  const updateConversations = useUpdateConversations();
+  const updateBudgets = useUpdateBudgets();
+  const [sending, setSending] = useState(false);
+  const [applying, setApplying] = useState(false);
   const active = selection === undefined ? conversations[0] : conversations.find((chat) => chat.id === selection);
   const transactions = useTransactions();
   const budgets = useBudgets();
@@ -88,15 +92,16 @@ export default function AIAssistantPage() {
     composer.current?.focus();
   }
 
-  function send(event: FormEvent<HTMLFormElement>) {
+  async function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const prompt = message.trim();
-    if (!prompt) return;
+    if (!prompt || sending || applying) return;
     const proposal = proposeBudgetChange(prompt, budgets, localDate().slice(0, 7));
     const turn: Turn = { id: crypto.randomUUID(), prompt, reply: proposal?.reply ?? answer(prompt), change: proposal?.change };
     const id = active?.id ?? crypto.randomUUID();
+    setSending(true);
     try {
-      updateConversations((current) => {
+      await updateConversations((current) => {
         const existing = current.find((chat) => chat.id === id);
         const chat = existing ? { ...existing, turns: [...existing.turns, turn] } :
           { id, title: prompt.replace(/\s+/g, " ").slice(0, 80), turns: [turn] };
@@ -106,38 +111,44 @@ export default function AIAssistantPage() {
       setMessage("");
       setError("");
     } catch {
-      setError("This message could not be saved in your browser. Try again.");
-    }
+      setError("This message could not be saved. Try again.");
+    } finally { setSending(false); }
   }
 
-  function resolveChange(turn: Turn, apply: boolean) {
-    if (!turn.change || turn.result || !active) return;
+  async function resolveChange(turn: Turn, apply: boolean) {
+    if (!turn.change || turn.result || !active || applying || sending) return;
+    setApplying(true);
     const { budget, limit } = turn.change;
     let result: ActionResult = { text: "Budget change cancelled." };
     if (apply) {
       let saved = false;
       try {
-        updateBudgets((current) => current.map((item) => {
-          if (item.month !== budget.month || item.category !== budget.category || item.limit !== budget.limit) return item;
-          saved = true;
-          return { ...item, limit };
-        }));
+        await updateBudgets((current) => {
+          saved = false;
+          if (!current.some((item) => item.month === budget.month && item.category === budget.category && item.limit === budget.limit)) return current;
+          return current.map((item) => {
+            if (item.month !== budget.month || item.category !== budget.category || item.limit !== budget.limit) return item;
+            saved = true;
+            return { ...item, limit };
+          });
+        });
         result = saved
           ? { text: `${budget.category} budget updated to ${formatCurrency(limit)} for ${budget.month}.`, month: budget.month }
           : { text: "That budget changed since the preview. Ask again for an updated preview." };
       } catch {
         setError("The budget could not be saved. Try again.");
+        setApplying(false);
         return;
       }
     }
     try {
-      updateConversations((current) => current.map((chat) => chat.id === active.id
+      await updateConversations((current) => current.map((chat) => chat.id === active.id
         ? { ...chat, turns: chat.turns.map((item) => item.id === turn.id && !item.result ? { ...item, result } : item) }
         : chat));
       setError("");
     } catch {
       setError(`${result.text} The conversation history could not be updated.`);
-    }
+    } finally { setApplying(false); }
   }
 
   return (
@@ -148,7 +159,7 @@ export default function AIAssistantPage() {
             <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-accent text-primary"><Sparkles className="size-5" /></span>
             <div><h1 className="text-xl font-semibold sm:text-2xl">Finance Assistant</h1><p className="text-xs text-muted-foreground sm:text-sm">Explore your finances and update budgets.</p></div>
           </div>
-          <Button variant="outline" size="sm" onClick={() => selectChat(null)}><Plus /> New conversation</Button>
+          <Button variant="outline" size="sm" disabled={sending || applying} onClick={() => selectChat(null)}><Plus /> New conversation</Button>
         </div>
         <div className="grid min-w-0 gap-3 lg:grid-cols-[220px_minmax(0,1fr)]">
           <aside aria-label="Conversation history" className="min-w-0 rounded-2xl border border-border bg-card p-3">
@@ -156,7 +167,7 @@ export default function AIAssistantPage() {
             {conversations.length ? (
               <div className="flex max-h-[calc(100dvh-13rem)] gap-1 overflow-auto lg:flex-col">
                 {conversations.map((chat) => (
-                  <Button key={chat.id} title={chat.title} variant={active?.id === chat.id ? "secondary" : "ghost"} size="sm" className="max-w-48 shrink-0 justify-start lg:max-w-full" aria-pressed={active?.id === chat.id} onClick={() => selectChat(chat.id)}>
+                  <Button key={chat.id} title={chat.title} variant={active?.id === chat.id ? "secondary" : "ghost"} size="sm" className="max-w-48 shrink-0 justify-start lg:max-w-full" disabled={sending || applying} aria-pressed={active?.id === chat.id} onClick={() => selectChat(chat.id)}>
                     <MessageSquare /><span className="truncate">{chat.title}</span>
                   </Button>
                 ))}
@@ -183,8 +194,8 @@ export default function AIAssistantPage() {
                                     <AlertDescription>
                                       <p>{turn.change.budget.category} · {turn.change.budget.month} · {formatCurrency(turn.change.budget.limit)} → {formatCurrency(turn.change.limit)}</p>
                                       <div className="mt-3 flex flex-wrap gap-2">
-                                        <Button size="sm" onClick={() => resolveChange(turn, true)}>Apply change</Button>
-                                        <Button size="sm" variant="outline" onClick={() => resolveChange(turn, false)}>Cancel</Button>
+                                        <Button size="sm" disabled={applying || sending} onClick={() => resolveChange(turn, true)}>Apply change</Button>
+                                        <Button size="sm" variant="outline" disabled={applying || sending} onClick={() => resolveChange(turn, false)}>Cancel</Button>
                                       </div>
                                     </AlertDescription>
                                   </Alert>
@@ -222,7 +233,7 @@ export default function AIAssistantPage() {
                         event.currentTarget.form?.requestSubmit();
                       }
                     }} />
-                  <InputGroupAddon align="inline-end" className="pb-2"><InputGroupButton variant="default" size="icon-sm" type="submit" aria-label="Send message" disabled={!message.trim()}><ArrowUp /></InputGroupButton></InputGroupAddon>
+                  <InputGroupAddon align="inline-end" className="pb-2"><InputGroupButton variant="default" size="icon-sm" type="submit" aria-label="Send message" disabled={!message.trim() || sending || applying}><ArrowUp /></InputGroupButton></InputGroupAddon>
                 </InputGroup>
               </div>
             </form>

@@ -10,7 +10,7 @@ import { PageHeader } from "@/components/ui/PageHeader";
 import { SectionCard } from "@/components/ui/SectionCard";
 import { StatCard } from "@/components/ui/StatCard";
 import { Button } from "@/components/ui/button";
-import { updateGoals, useGoals, type SavingsGoal } from "@/lib/plans";
+import { useUpdateGoals, useGoals, type SavingsGoal } from "@/lib/plans";
 import { formatCurrency } from "@/lib/utils";
 
 export default function SavingsGoalsPage() {
@@ -24,6 +24,9 @@ function GoalsEntry() {
 
 function SavingsGoalsContent({ startCreating }: { startCreating: boolean }) {
   const goals = useGoals();
+  const updateGoals = useUpdateGoals();
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
   const [form, setForm] = useState<{ mode: "create" } | { mode: "edit" | "contribute"; goal: SavingsGoal } | null>(startCreating ? { mode: "create" } : null);
   const goal = form && "goal" in form ? form.goal : undefined;
   const saved = goals.reduce((sum, item) => sum + Math.round(item.saved * 100), 0) / 100;
@@ -34,27 +37,34 @@ function SavingsGoalsContent({ startCreating }: { startCreating: boolean }) {
     if (startCreating) window.history.replaceState(null, "", "/savings-goals");
   }
 
-  function save(event: FormEvent<HTMLFormElement>) {
+  async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!form) return;
+    if (!form || saving) return;
     const fields = new FormData(event.currentTarget);
     const amount = Number(fields.get("amount"));
     if (!Number.isFinite(amount) || amount <= 0) return;
-    if (form.mode === "contribute") {
-      updateGoals((current) => current.map((item) => item.id === form.goal.id ? {
-        ...item, saved: (Math.round(item.saved * 100) + Math.round(amount * 100)) / 100,
-      } : item));
-    } else {
-      const name = String(fields.get("name")).trim();
-      const deadline = String(fields.get("deadline"));
-      if (!name || !deadline) return;
-      if (form.mode === "edit") {
-        updateGoals((current) => current.map((item) => item.id === form.goal.id ? { ...item, name, target: amount, deadline } : item));
+    const name = String(fields.get("name") ?? "").trim();
+    const deadline = String(fields.get("deadline") ?? "");
+    if (form.mode !== "contribute" && (!name || !deadline)) return;
+    setSaving(true);
+    setError("");
+    try {
+      if (form.mode === "contribute") {
+        await updateGoals((current) => current.map((item) => item.id === form.goal.id ? {
+          ...item, saved: (Math.round(item.saved * 100) + Math.round(amount * 100)) / 100,
+        } : item));
+      } else if (form.mode === "edit") {
+        await updateGoals((current) => current.map((item) => item.id === form.goal.id ? { ...item, name, target: amount, deadline } : item));
       } else {
-        updateGoals((current) => [...current, { id: crypto.randomUUID(), name, target: amount, deadline, saved: 0 }]);
+        const goal = { id: crypto.randomUUID(), name, target: amount, deadline, saved: 0 };
+        await updateGoals((current) => [...current, goal]);
       }
+      closeForm();
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "Could not save the goal.");
+    } finally {
+      setSaving(false);
     }
-    closeForm();
   }
 
   return (
@@ -72,9 +82,10 @@ function SavingsGoalsContent({ startCreating }: { startCreating: boolean }) {
               <label className="grid gap-2 text-sm">{form.mode === "contribute" ? "Contribution (₹)" : "Target amount (₹)"}
                 <input required name="amount" type="number" min="0.01" step="0.01" defaultValue={form.mode === "edit" ? goal?.target : undefined} />
               </label>
-              <Button type="submit">{form.mode === "contribute" ? "Record Contribution" : "Save Goal"}</Button>
+              <Button type="submit" disabled={saving}>{form.mode === "contribute" ? "Record Contribution" : "Save Goal"}</Button>
               <Button type="button" variant="outline" onClick={closeForm}>Cancel</Button>
             </form>
+            {error && <p role="alert" className="mt-3 text-sm text-destructive">{error}</p>}
           </SectionCard>
         )}
         <div className="mt-8 grid gap-4 md:grid-cols-3">
